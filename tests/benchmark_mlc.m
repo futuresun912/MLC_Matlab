@@ -1,15 +1,21 @@
-function benchmark_mlc(destination,names)
+function benchmark_mlc(destination,names,methods)
 %BENCHMARK_MLC Reproduce all full-size measurements or pass a cellstr subset.
 %   addpath('tests'); benchmark_mlc('my_results.csv',{'flags','scene'})
 %   Run from the project root. An existing destination is never overwritten.
-if nargin<2
+%   Supply a cell array of method names as argument three, [] for all datasets
+%   as argument two. Default method order reproduces the seven-method panel.
+if nargin<2 || isempty(names)
     names={'flags','emotions','scene','yeast','CAL500','image','enron',...
            'medical','genbase','languagelog','corel5k','corel16k1','corel16k2',...
            'tmc2007','bibtex','mediamill','delicious'};
 end
 if isfile(destination), error('MLC:Exists','Choose a new destination.'); end
 o=struct('seed',17,'maxRows',Inf,'verbose',false);
-o.methods={'CC','CBMLC','CC_DR','CPLST','CLMLC','BR','KernelBR'};
+if nargin<3
+    methods={'CC','CBMLC','CC_DR','CPLST','CLMLC','BR','KernelBR'};
+end
+if ischar(methods) || isstring(methods), methods=cellstr(methods); end
+o.methods=methods;
 file=fopen(destination,'w');
 if file<0,error('MLC:File','Cannot open output file.');end
 closeFile=onCleanup(@()fclose(file)); %#ok<NASGU>

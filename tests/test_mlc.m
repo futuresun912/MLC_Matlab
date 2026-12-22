@@ -4,13 +4,13 @@ root=fileparts(fileparts(mfilename('fullpath')));
 oldpath=path; state=rng;
 cleanup=onCleanup(@()restore(oldpath,state)); %#ok<NASGU>
 addpath(root,fullfile(root,'evaluation'),genpath(fullfile(root,'method')));
-test_chains(); test_reduction();
+test_chains(); test_reduction(); test_local(); test_kernel_speed(); test_papers();
 rng(7001,'twister');
 test_metrics();
 test_clustering();
 test_kernel();
 test_protocol();
-fprintf('PASS metrics, clustering, kernel calibration, data splits and all seven methods.\n');
+fprintf('PASS metrics, clustering, kernel calibration, data splits and the original seven methods.\n');
 end
 
 function test_metrics()
