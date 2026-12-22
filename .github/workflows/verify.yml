@@ -1,0 +1,37 @@
+name: MATLAB and Octave
+on:
+  push:
+    paths-ignore: ['**.md', '**.csv']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  matlab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: matlab-actions/setup-matlab@v3
+      - uses: matlab-actions/run-command@v3
+        with:
+          startup-options: -singleCompThread
+          command: >-
+            addpath('tests'); test_mlc(); [v,se]=mlc_benchmark('flags'); assert(all(isfinite([v(:);se(:)])));
+  octave:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends octave
+      - run: >-
+          octave --no-gui --quiet --eval "addpath('tests'); test_mlc(); [v,se]=mlc_benchmark('flags'); assert(all(isfinite([v(:);se(:)])));"
