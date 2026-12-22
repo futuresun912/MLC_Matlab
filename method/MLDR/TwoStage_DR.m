@@ -6,7 +6,7 @@ function [W, W1, W2] = TwoStage_DR(X, Y, opts)
 % ============= Input Description ============
 % X: d-by-n data matrix.
 % Y: k-by-n label matrix. Y(i,j) is either 1 or 0.
-% opts: please refer to dr_opts function. 
+% opts: please refer to dr_opts function.
 % ============= Output Description ============
 % Two-stage approach
 % 1. W, W1 and W2: W1 is the solution of the first stage, and W2 is the solution of the
@@ -17,77 +17,93 @@ function [W, W1, W2] = TwoStage_DR(X, Y, opts)
 % Copyright(c) Liang Sun (sun.liang@asu.edu), Shuiwang Ji (shuiwang.ji@asu.edu), and Jieping Ye (jieping.ye@asu.edu), Arizona State Univerisity
 %
 
-% Step 0. Parameter checking
 opts = dr_opts(opts);
-W = []; W1 = []; W2 = [];
-[d, n] = size(X);
-if n ~= size(Y, 2)
-    disp('The data matrix X is not consistent with the label matrix Y');
-    return;
+X = double(X);
+[d,n] = size(X);
+if n ~= size(Y,2)
+    error('MLC:Shape','X and Y must contain the same number of observations.');
+end
+if strcmpi(opts.type,'hsl')
+    H = Y_decompose(Y,opts.Lap_type);
+else
+    H = Y_decompose(Y,opts.type);
 end
 
-% Step 1. Compute matrix H for different dimensionality reduction algorithms.
-if strcmpi(opts.type, 'hsl')
-    H = Y_decompose(Y, opts.Lap_type);
-else
-    H = Y_decompose(Y, opts.type);
-end
-
-% Step 2. The core part. Solve the generalized eigenvalue problem using
-% two-stage approach
-% We consider two implementations:
-% 1) using SVD of X
-% 2) using iterative algorithm lsqr
-
-% Step 2.1: Stage 1. Solve the least squares problem using regularization
-if strcmpi(opts.alg, '2s-lsqr')        
-    W1 = [];
-    if opts.reg_2norm == 0
-        for  i = 1:size(H, 2)
-            w = lsqr(X', H(:, i), opts.lsqr_tol, opts.lsqr_maxiter);
-            W1 = [W1, w];
-        end
-    else       
-        B = sparse(1:d, 1:d, opts.reg_2norm);
-        X_ex = [X'; B];        
-        for i = 1:size(H, 2)
-            [w,~] = lsqr(X_ex, [H(:, i); zeros(d, 1)], opts.lsqr_tol, opts.lsqr_maxiter);
-            W1 = [W1, w];
-        end
-    end
-else
-    % the default choise is 2s
-%     [U1, S1, V1] = svd(X, 'econ');
-    [U1, S1, V1] = rsvd(X, 200);
-    r1 = rank(S1);
-
-
-    U1 = U1(:, 1:r1); S1 = S1(1:r1, 1:r1); V1 = V1(:, 1:r1);
-    s1 = diag(S1);
-    if opts.reg_2norm > 0
-        W1 = U1 * diag(s1./(s1.^2 + opts.reg_2norm)) * V1' * H;
-    else
-        W1 = U1 * diag(1./s1) * V1' * H;
+% Legacy OPLS and HSL callers supply centered columns. DRwrapper passes
+% raw features to preserve sparsity until the smaller Gram matrix is built.
+mu = zeros(d,1);
+if isfield(opts,'centerX') && opts.centerX
+    mu = full(mean(X,2));
+    if ~issparse(X)
+        X = bsxfun(@minus,X,mu);
+        mu(:) = 0;
     end
 end
+lambda = double(opts.reg_2norm);
+cross = X*H - mu*sum(H,1);
+if strcmpi(opts.alg,'2s-lsqr')
+    % Stack sqrt(lambda)*I to obtain the same penalty as the direct solve.
+    Xc = X;
+    if any(mu), Xc = bsxfun(@minus,full(X),mu); end
+    design = [Xc'; sqrt(lambda)*speye(d)];
+    W1 = zeros(d,size(H,2));
+    for i = 1:size(H,2)
+        [W1(:,i),flag] = lsqr(design,[H(:,i); zeros(d,1)], ...
+                              opts.lsqr_tol,opts.lsqr_maxiter);
+        if flag ~= 0, warning('MLC:LSQR','LSQR did not converge for column %d.',i); end
+    end
+else
+    % Exact ridge. No random rank-200 approximation or explicit inverse.
+    fallback = lambda == 0;
+    if ~fallback
+        if d <= n
+            G = full(X*X') - n*(mu*mu');
+        else
+            G = full(X'*X);
+            if any(mu)
+                G = bsxfun(@minus,G,mean(G,1));
+                G = bsxfun(@minus,G,mean(G,2));
+            end
+        end
+        G(1:size(G,1)+1:end) = G(1:size(G,1)+1:end) + lambda;
+        [R,flag] = chol((G+G')/2);
+        fallback = flag ~= 0;
+        if ~fallback
+            if d <= n
+                W1 = R \ (R' \ cross);
+            else
+                A = R \ (R' \ H);
+                W1 = X*A - mu*sum(A,1);
+            end
+        end
+    end
+    if fallback
+        [U,S,V] = svd(bsxfun(@minus,full(X),mu),'econ');
+        k = min(d,n);
+        s = diag(S(1:k,1:k));
+        r = nnz(s > max(d,n)*eps(max(s)));
+        s = reshape(s(1:r),[],1);
+        W1 = U(:,1:r)*bsxfun(@times,s./(s.^2+lambda),V(:,1:r)'*H);
+    end
+end
 
-% Step 2.2: Stage 2.Solve the resulting optimization problem by replacing X with
-% X_hat
-D = W1' * X * H;
-[UD, SD, ~] = svd(D, 'econ');
-%     rD = rank(SD, 1e-6);
-
-% rD = rank(D);
-% rD = size(Y,1)
-rD = min(size(Y,1),50);
-% num_dim = 50;
-% if rD > num_dim
-%     rD = num_dim;
-% end
-
-UD = UD(:, 1:rD); SD = SD(1:rD, 1:rD);
-sD = diag(SD);
-W2 = UD * diag(1./sqrt(sD));
-
-
-W = W1 * W2;
+% Solve in label space. Never divide by null directions. The default cap
+% remains 50, and a degenerate problem produces one zero coordinate.
+D = W1'*cross;
+[V,S] = eig((D+D')/2);
+[s,idx] = sort(diag(S),'descend');
+k = opts.k;
+if k < 1, k = 50; end
+r = min([k,d,n-1,nnz(s > max(size(D))*eps(max(1,max(abs(s)))))]);
+if r == 0
+    W2 = zeros(size(D,1),1);
+    W = zeros(d,1);
+else
+    W2 = bsxfun(@rdivide,V(:,idx(1:r)),sqrt(s(1:r))');
+    W = W1*W2;
+    [~,j] = max(abs(W),[],1);
+    signs = sign(W(j+(0:r-1)*d));
+    W = bsxfun(@times,W,signs);
+    W2 = bsxfun(@times,W2,signs);
+end
+end
