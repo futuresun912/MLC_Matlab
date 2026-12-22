@@ -1,18 +1,16 @@
-function [ExactM,HamS,MacroF1,MicroF1] = Evaluation(Pre_Labels,test_target)
-%EVALUATION 此处显示有关此函数的摘要
-%   此处显示详细说明
-
-    ExactM = Exact_match(Pre_Labels,test_target);
-    HamS = Hamming_score(Pre_Labels,test_target);
-    
-%     [~,~,~,ExampleBasedFmeasure]...
-%         = ExampleBasedMeasure(test_target,Pre_Labels);
-    [~,~,~,MacroF1]...
-        = LabelBasedMeasure(test_target,Pre_Labels);  
-    MicroF1 = MicroFMeasure(test_target,Pre_Labels);
-    
-%     RankS = Ranking_score(Outputs,test_target);
-%     AvePre = Average_precision(Outputs,test_target);
-
+function [ExactM,HamS,MacroF1,MicroF1,counts]=Evaluation(Pre_Labels,test_target)
+%EVALUATION Four higher-is-better scores for L-by-N binary label matrices.
+% F1 is for class +1. A zero denominator contributes zero, including macro.
+% The optional fifth output has per-label integer TP, FP and FN counts.
+T=mlc_binary(test_target); H=mlc_binary(Pre_Labels,size(T));
+diffs=xor(H,T);
+ExactM=1-nnz(any(diffs,1))/size(T,2);
+HamS=1-nnz(diffs)/numel(T);
+hits=full(sum(H&T,2));
+pred=full(sum(H,2)); pos=full(sum(T,2));
+MacroF1=mean(2*hits./max(1,pred+pos));
+MicroF1=2*sum(hits)/max(1,sum(pred)+sum(pos));
+if nargout>4
+    counts=struct('tp',hits,'fp',pred-hits,'fn',pos-hits);
 end
-
+end
