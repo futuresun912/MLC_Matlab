@@ -1,10 +1,11 @@
-function ww = ridgereg(Y, X, lambda)
-% ridge regression from (X padded with 1) to multiple outputs
-% ww = ridgereg(Y, X, lambda) returns ww such that
-% ([1, X] * ww) approximates Y
-% needs lambda > 0
-% See also ridgereg_pinv
-
-  [N, K] = size(Y);
-  XX = [ones(N, 1) X]; %pad with 1 in xx_1 so ww_1 corresponds to bias
-  ww = ridgereg_pinv(XX, lambda) * Y;
+function [W,S] = ridgereg(Y,X,lambda)
+%RIDGEREG Multi-output ridge with a regularized intercept in the first row.
+%   Legacy argument order. [ones(N,1), X]*W approximates Y.
+%   Optional S is the regularized response Schur complement.
+X = [ones(size(X,1),1), double(X)];
+if nargout > 1
+    [W,S] = ridgereg_solve(X,Y,lambda);
+else
+    W = ridgereg_solve(X,Y,lambda);
+end
+end
