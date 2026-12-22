@@ -12,14 +12,14 @@ function [label, center, bCon, sumD, D] = litekmeans(X, k, varargin)
 %   locations in the K-by-P matrix center.
 %
 %   [label, center, bCon] = LITEKMEANS(X, K) returns the bool value bCon to
-%   indicate whether the iteration is converged.  
+%   indicate whether the iteration is converged.
 %
 %   [label, center, bCon, SUMD] = LITEKMEANS(X, K) returns the
 %   within-cluster sums of point-to-centroid distances in the 1-by-K vector
-%   sumD.    
+%   sumD.
 %
 %   [label, center, bCon, SUMD, D] = LITEKMEANS(X, K) returns
-%   distances from each point to every centroid in the N-by-K matrix D. 
+%   distances from each point to every centroid in the N-by-K matrix D.
 %
 %   [ ... ] = LITEKMEANS(..., 'PARAM1',val1, 'PARAM2',val2, ...) specifies
 %   optional parameter name/value pairs to control the iterative algorithm
@@ -58,7 +58,7 @@ function [label, center, bCon, sumD, D] = litekmeans(X, k, varargin)
 %
 % 'clusterMaxIter' - Only useful when 'Start' is 'cluster'. Maximum number
 %                    of iterations of the preliminary clustering phase.
-%                    Default is 10.  
+%                    Default is 10.
 %
 %
 %    Examples:
@@ -86,7 +86,7 @@ function [label, center, bCon, sumD, D] = litekmeans(X, k, varargin)
 %
 %    [Cite] Deng Cai, "Litekmeans: the fastest matlab implementation of
 %           kmeans," Available at:
-%           http://www.zjucadcg.cn/dengcai/Data/Clustering.html, 2011. 
+%           http://www.zjucadcg.cn/dengcai/Data/Clustering.html, 2011.
 %
 %   version 2.0 --December/2011
 %   version 1.0 --November/2011
@@ -98,6 +98,10 @@ if nargin < 2
     error('litekmeans:TooFewInputs','At least two input arguments required.');
 end
 
+% Local changes: toolbox-free sampling, finite zero-vector centers and
+% duplicate-safe repair without taking the last member of a donor cluster.
+validateattributes(X,{'numeric','logical'},{'2d','nonempty','real','finite'});
+X = double(X);
 [n, p] = size(X);
 
 
@@ -131,9 +135,9 @@ if ischar(start)
     startNames = {'sample','cluster'};
     j = find(strncmpi(start,startNames,length(start)));
     if length(j) > 1
-        error(message('litekmeans:AmbiguousStart', start));
+        error('litekmeans:AmbiguousStart','Ambiguous start choice.');
     elseif isempty(j)
-        error(message('litekmeans:UnknownStart', start));
+        error('litekmeans:UnknownStart','Unknown start choice.');
     elseif isempty(k)
         error('litekmeans:MissingK', ...
             'You must specify the number of clusters, K.');
@@ -159,6 +163,7 @@ elseif isnumeric(start)
         error('litekmeans:MisshapedStart', ...
             'The ''Start'' matrix must have K rows.');
     end
+    center = double(center);
     start = 'numeric';
 else
     error('litekmeans:InvalidStart', ...
@@ -171,7 +176,7 @@ if isempty(maxit)
 end
 
 % The maximum iteration number for preliminary clustering phase on random
-% 10% subsamples is default 10 
+% 10% subsamples is default 10
 if isempty(clustermaxit)
     clustermaxit = 10;
 end
@@ -191,6 +196,9 @@ elseif n < k
 end
 
 
+validateattributes(maxit,{'numeric'},{'positive','scalar','finite','integer'});
+validateattributes(reps,{'numeric'},{'positive','scalar','finite','integer'});
+k=double(k); reps=double(reps); maxit=double(maxit);
 bestlabel = [];
 sumD = zeros(1,k);
 bCon = false;
@@ -198,47 +206,36 @@ bCon = false;
 for t=1:reps
     switch start
         case 'sample'
-            center = X(randsample(n,k),:);
+            center = X(randperm(n,k),:);
         case 'cluster'
-            Xsubset = X(randsample(n,floor(.1*n)),:);
+            Xsubset = X(randperm(n,floor(.1*n)),:);
             [dump, center] = litekmeans(Xsubset, k, varargin{:}, 'start','sample', 'replicates',1 ,'MaxIter',clustermaxit);
         case 'numeric'
     end
-    
-    last = 0;label=1;
+
+    last = 0; label = -ones(n,1);
     it=0;
-    
+
     switch distance
         case 'sqeuclidean'
             while any(label ~= last) && it<maxit
                 last = label;
-                
+
                 bb = full(sum(center.*center,2)');
                 ab = full(X*center');
-                D = bb(ones(1,n),:) - 2*ab;
-                
+                D = bsxfun(@minus,bb,2*ab);
+
                 [val,label] = min(D,[],2); % assign samples to the nearest centers
-                ll = unique(label);
-                if length(ll) < k
-                    %disp([num2str(k-length(ll)),' clusters dropped at iter ',num2str(it)]);
-                    missCluster = 1:k;
-                    missCluster(ll) = [];
-                    missNum = length(missCluster);
-                    
-                    aa = sum(X.*X,2);
-                    val = aa + val;
-                    [dump,idx] = sort(val,1,'descend');
-                    label(idx(1:missNum)) = missCluster;
+                if numel(unique(label)) < k
+                    label = fill_empty(label,k,full(sum(X.*X,2))+val);
                 end
                 E = sparse(1:n,label,1,n,k,n);  % transform label into indicator matrix
                 center = full((E*spdiags(1./sum(E,1)',0,k,k))'*X);    % compute center of each cluster
                 it=it+1;
             end
-            if it<maxit
-                bCon = true;
-            end
+            currentCon = all(label==last);
             if isempty(bestlabel)
-                bestlabel = label;
+                bestlabel = label; bCon = currentCon;
                 bestcenter = center;
                 if reps>1
                     if it>=maxit
@@ -276,7 +273,7 @@ for t=1:reps
                     sumD(j) = sum(D(label==j,j));
                 end
                 if sum(sumD) < sum(bestsumD)
-                    bestlabel = label;
+                    bestlabel = label; bCon = currentCon;
                     bestcenter = center;
                     bestsumD = sumD;
                     bestD = D;
@@ -287,25 +284,19 @@ for t=1:reps
                 last = label;
                 W=full(X*center');
                 [val,label] = max(W,[],2); % assign samples to the nearest centers
-                ll = unique(label);
-                if length(ll) < k
-                    missCluster = 1:k;
-                    missCluster(ll) = [];
-                    missNum = length(missCluster);
-                    [dump,idx] = sort(val);
-                    label(idx(1:missNum)) = missCluster;
+                if numel(unique(label)) < k
+                    label = fill_empty(label,k,1-val);
                 end
                 E = sparse(1:n,label,1,n,k,n);  % transform label into indicator matrix
                 center = full((E*spdiags(1./sum(E,1)',0,k,k))'*X);    % compute center of each cluster
                 centernorm = sqrt(sum(center.^2, 2));
-                center = center ./ centernorm(:,ones(1,p));
+                centernorm(centernorm==0) = 1;
+                center = bsxfun(@rdivide,center,centernorm);
                 it=it+1;
             end
-            if it<maxit
-                bCon = true;
-            end
+            currentCon = all(label==last);
             if isempty(bestlabel)
-                bestlabel = label;
+                bestlabel = label; bCon = currentCon;
                 bestcenter = center;
                 if reps>1
                     if any(label ~= last)
@@ -327,7 +318,7 @@ for t=1:reps
                     sumD(j) = sum(D(label==j,j));
                 end
                 if sum(sumD) < sum(bestsumD)
-                    bestlabel = label;
+                    bestlabel = label; bCon = currentCon;
                     bestcenter = center;
                     bestsumD = sumD;
                     bestD = D;
@@ -370,8 +361,18 @@ end
 
 
 
+function idx = fill_empty(idx,k,loss)
+count=accumarray(idx,1,[k 1]);
+[~,order]=sort(loss,'descend');
+p=1;
+for c=find(count==0)'
+    while count(idx(order(p)))<2, p=p+1; end
+    i=order(p); old=idx(i);
+    count(old)=count(old)-1; idx(i)=c; count(c)=1; p=p+1;
+end
+
 function [eid,emsg,varargout]=getargs(pnames,dflts,varargin)
-%GETARGS Process parameter name/value pairs 
+%GETARGS Process parameter name/value pairs
 %   [EID,EMSG,A,B,...]=GETARGS(PNAMES,DFLTS,'NAME1',VAL1,'NAME2',VAL2,...)
 %   accepts a cell array PNAMES of valid parameter names, a cell array
 %   DFLTS of default values for the parameters named in PNAMES, and
@@ -404,7 +405,7 @@ function [eid,emsg,varargout]=getargs(pnames,dflts,varargin)
 % If they ask for one more (nargout == nparams+3), it's for unrecognized
 % names/values
 
-%   Original Copyright 1993-2008 The MathWorks, Inc. 
+%   Original Copyright 1993-2008 The MathWorks, Inc.
 %   Modified by Deng Cai (dengcai@gmail.com) 2011.11.27
 
 
