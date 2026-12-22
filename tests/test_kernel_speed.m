@@ -28,6 +28,35 @@ ref=(B*P*Y')';
 assert(max(abs(S(:)-ref(:)))<1e-8);
 assert(max(abs(d.leverage-diag(A*P)))<1e-8);
 assert(isequal(H,double(S>=d.threshold)));
+% A reusable learner can serve arbitrary slices without any training data.
+[model,cal]=KernelBR_fit(X,Y,r,lambda);
+assert(isequal(d,cal) && isequal(state,rng));
+for step=[1 3 100]
+    [a,b]=KernelBR_predict(model,T,step);
+    assert(isequal(a,H) && max(abs(b(:)-S(:)))<1e-8);
+    assert(isequal(a,KernelBR_predict(model,T,step)));
+end
+assert(isequal(size(KernelBR_predict(model,T([],:))),[size(Y,1) 0]));
+% Continuous sparse queries must use training means and scales. Huge
+% values in a constant training column cannot influence the fitted map.
+Q=T; Q(:,end)=-1e8;
+[a,b]=KernelBR_predict(model,sparse(Q),2);
+assert(isequal(a,H) && max(abs(b(:)-ref(:)))<1e-8);
+% Exercise the tiled continuous path on a sparse design just over 2^22
+% entries. The same small set of repeated columns has an analytic match:
+% all landmarks are equidistant, with one active entry in every column.
+nt=128; copies=257;
+U=repmat(2*speye(nt),1,copies);
+Ysmall=double(mod(1:nt,3)==1);
+small=KernelBR_fit(2*speye(nt),Ysmall,nt,lambda);
+wide=KernelBR_fit(U,Ysmall,nt,lambda);
+assert(issparse(wide.centers));
+[a,s1]=KernelBR_predict(wide,U(1:4,:),2);
+[b,s2]=KernelBR_predict(small,2*speye(4,nt),2);
+assert(isequal(a,b) && max(abs(s1-s2))<1e-8);
+% A model fitted with constant continuous predictors has no live columns.
+c=KernelBR_fit(3*ones(10,2),[ones(1,10);zeros(1,10)]);
+assert(isequal(KernelBR_predict(c,zeros(2)),[1 1;0 0]));
 % Eight 4,096-column blocks fill the 64 MiB cache. The last column must
 % use the combined triangular factor. With all zero inputs the induced
 % kernel is constant, so the entire smoother is known in closed form.
@@ -44,5 +73,6 @@ Y=[0 0 0 0; 1 0 1 1; 0 1 1 1];
 [H,S]=KernelBR([1;4;9;16],Y,[-1e5;-1e5]);
 assert(all(all(S(2:3,:)<0)) && ~any(H(1,:)) && all(sum(H,1)==1));
 assert(isequal(state,rng));
-fprintf('PASS KernelBR feature reuse, leverage and out-of-cache prediction.\n');
+assert(isequal(H,KernelBR_predict(KernelBR_fit([1;4;9;16],Y),[-1e5;-1e5],1)));
+fprintf('PASS reusable KernelBR, wide continuous inputs, feature reuse, leverage and out-of-cache prediction.\n');
 end

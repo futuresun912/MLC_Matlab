@@ -58,7 +58,38 @@ assert(isequal(ShrinkCLMLC(zeros(24,2),zeros(2,24),ones(3,2)),zeros(2,3)));
 [~,a]=ShrinkCLMLC(X(1:18,:),Y(:,1:18),T,1);
 [~,b]=ShrinkCLMLC(sparse(X(1:18,:)),sparse(Y(:,1:18)),sparse(T),1);
 assert(max(abs(a(:)-b(:)))<1e-9);
-fprintf('PASS global and local ridge blend, calibration refit and query independence.\n');
+% The set variant changes only training and decoding. No query may alter
+% another row's scores, clustering, landmarks or held-out tuning choices.
+X=randn(91,12); T=randn(8,12);
+Y=double([X(:,1)>0,X(:,2)>0,X(:,1)<0,zeros(91,1)])';
+Y(:,1:12)=repmat([1 1 0 0;1 0 1 0;0 0 1 1;0 0 0 0],1,3);
+before=rng; [h,s,e]=ShrinkCLMLC(X,Y,T,3,'sets');
+assert(e.setCount==4 && all(any(h,1)) && ~any(h(4,:)));
+rng(before); [p,r,b]=ShrinkCLMLC(X,Y,T([5 2],:),3,'sets');
+assert(isequal(p,h(:,[5 2])) && norm(r-s(:,[5 2]),'fro')<1e-9 && isequal(e,b));
+rng(before); p=ShrinkCLMLC(X,Y,zeros(0,12),3,'sets');
+assert(isequal(size(p),[4 0]));
+assert(isequal(ShrinkCLMLC(zeros(24,3),zeros(2,24),ones(2,3),5,'sets'),zeros(2)));
+% On a constant design all three label means exceed .5, but the
+% most common set has two labels. Verify the acceptance and rejection
+% paths using known responses on the training-only validation split.
+before=rng; v=randperm(70,14); tr=true(1,70); tr(v)=false;
+Y=zeros(3,70);
+Y(:,tr)=[repmat([1;1;0],1,25) repmat([1;0;1],1,20) repmat([0;1;1],1,11)];
+Y(:,v)=repmat([1;1;0],1,14);
+rng(before); [h,~,d]=ShrinkCLMLC(zeros(70,1),Y,zeros(1,1),1,'sets');
+assert(d.setThreshold==.4 && isequal(h,[1;1;0]));
+Y(:,v)=1;
+rng(before); [h,~,d]=ShrinkCLMLC(zeros(70,1),Y,zeros(1,1),1,'sets');
+assert(isinf(d.setThreshold) && all(h));
+% Unique training labels disable templates. With a single cluster and
+% binary inputs the sparse and dense OPLS solutions agree.
+X=double(rand(18,7)<.35); T=double(rand(3,7)<.4);
+Y=eye(18);
+[~,a,d]=ShrinkCLMLC(sparse(X),sparse(Y),T,1,'sets');
+[~,b]=ShrinkCLMLC(X,Y,T,1);
+assert(d.setCount==0 && isinf(d.setThreshold) && norm(a-b,'fro')<1e-8);
+fprintf('PASS set prediction, sparse OPLS, global and local ridge blend, calibration refit and query independence.\n');
 end
 
 function S=reference(X,Y,T)

@@ -4,7 +4,7 @@ root=fileparts(fileparts(mfilename('fullpath')));
 oldpath=path; state=rng;
 cleanup=onCleanup(@()restore(oldpath,state)); %#ok<NASGU>
 addpath(root,fullfile(root,'evaluation'),genpath(fullfile(root,'method')));
-test_chains(); test_reduction(); test_local(); test_kernel_speed(); test_papers();
+test_chains(); test_reduction(); test_local(); test_kernel_speed(); test_papers(); test_fold_selection();
 rng(7001,'twister');
 test_metrics();
 test_clustering();
