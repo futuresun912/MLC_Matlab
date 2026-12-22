@@ -1,5 +1,5 @@
 function [meanResults,stdResults,Results,info] = mlc_benchmark(dataset,opts)
-%MLC_BENCHMARK Reproducible evaluation of the original five classifiers.
+%MLC_BENCHMARK Compare classifiers on common splits, defaulting to the original five.
 %   [mu,se,folds,details]=mlc_benchmark('scene',struct('seed',17));
 %   Rows: runtime in seconds, exact match, Hamming score, macro and micro F1.
 %   folds has size 5 x K x M. mu and se have size 5 x M.
@@ -42,6 +42,9 @@ for k=1:K
             case 'CLMLC',    P=CLMLC(A,B,T,o.clusters,@metaCC);
             case 'BR',       P=BRridge(A,B,T);
             case 'KernelBR', P=KernelBR(A,B,T);
+            case 'ShrinkCLMLC', P=ShrinkCLMLC(A,B,T,o.clusters);
+            otherwise
+                P=mlc_paper(o.methods{j},A,B,T);
         end
         elapsed=toc(t);
         if ~isequal(size(P),size(Z)) || any(P(:)~=0 & P(:)~=1)
@@ -63,7 +66,8 @@ end
 
 function o=options(user)
 if ~isstruct(user)||~isscalar(user), error('MLC:Options','Options must be a scalar struct.'); end
-names={'CC','CBMLC','CC_DR','CPLST','CLMLC','BR','KernelBR'};
+names={'CC','CBMLC','CC_DR','CPLST','CLMLC','BR','KernelBR','ShrinkCLMLC',...
+       'PACC','PACCLDF','MLSF','CLMLC_V13','oCC','EoCC'};
 o=struct('folds',5,'seed',1,'clusters',5,'ratio',.8,'maxRows',6000, ...
     'verbose',true,'storePredictions',false,'methods',{names(1:5)});
 for key=fieldnames(user)'
