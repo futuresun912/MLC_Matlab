@@ -1,0 +1,6 @@
+/runs/
+*.asv
+*.mex*
+.DS_Store
+octave-workspace
+__pycache__/
