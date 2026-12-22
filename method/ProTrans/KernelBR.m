@@ -21,43 +21,65 @@ if r<n
 else
     rows=1:n;
 end
-if issparse(X), values=nonzeros(X); else, values=X(:); end
-binary=all(values==0 | values==1); clear values
-if binary
-    X=unit_rows(X); T=unit_rows(T);
-else
+% Check the training representation without additional dense copies.
+binary=nnz(X)==nnz(X==1);
+if ~binary
     mu=mean(X,1); scale=std(X,0,1);
     keep=scale>0; scale=scale(keep)*sqrt(nnz(keep));
     X=bsxfun(@rdivide,bsxfun(@minus,full(X(:,keep)),mu(keep)),scale);
     T=bsxfun(@rdivide,bsxfun(@minus,full(T(:,keep)),mu(keep)),scale);
 end
 C=X(rows,:);
+% For binary predictors, normalize only the centers and the current block.
+% This avoids storing full normalized copies of both X and T.
+if binary, C=unit_rows(C); end
+G=kernel(C,X(rows,:),binary);
 % A small diagonal shift keeps duplicate landmarks numerically safe.
-G=kernel(C,C,binary); G(1:r+1:end)=G(1:r+1:end)+1e-8;
-R=chol((G+G')/2);
+G(1:r+1:end)=G(1:r+1:end)+1e-8;
+R=chol((G+G')/2,'lower'); clear G
 % Accumulate normal equations in blocks. Never store an N-by-N smoother.
 step=max(1,floor(2^20/max(r,size(Y,1))));
 A=lambda*eye(r); B=zeros(r,size(Y,1));
+% Cache up to 64 MiB of whitened feature blocks for calibration. Retain
+% the stable two-stage Cholesky solve even if landmarks nearly coincide.
+cache=cell(1,min(ceil(n/step),floor(2^23/(r*step))));
 for first=1:step:n
     q=first:min(first+step-1,n);
-    F=kernel(X(q,:),C,binary)/R;
-    A=A+F'*F; B=B+F'*Y(:,q)';
+    F=R\kernel(C,X(q,:),binary);
+    A=A+F*F'; B=B+F*Y(:,q)';
+    block=(first-1)/step+1;
+    if block<=numel(cache), cache{block}=F; end
 end
-U=chol(A); W=U\(U'\B);
+U=chol(A,'lower'); W=U'\(U\B); clear A B
+% Fold whitening into the coefficients once, independently of test batches.
+testWeights=R'\W;
 % Leave-one-response-out scores for this fixed training feature map.
 % With h_i the smoother diagonal, prediction without i is
 % (fitted_i - h_i y_i)/(1-h_i). No test label or test statistic is used.
 grid=.05:.025:.55;
 tp=zeros(size(grid)); predicted=tp;
-leverages=zeros(n,1);
+if nargout>2, leverages=zeros(n,1); end
 for first=1:step:n
     q=first:min(first+step-1,n);
-    F=kernel(X(q,:),C,binary)/R;
-    h=sum((F/U).^2,2); leverages(q)=h;
-    z=bsxfun(@rdivide,F*W-bsxfun(@times,h,full(Y(:,q)')),max(eps,1-h));
+    block=(first-1)/step+1;
+    if block<=numel(cache)
+        F=cache{block}; cache{block}=[];
+    else
+        % For all remaining blocks use raw kernel columns K. For these,
+        % U\(R\K) = (R*U)\K. Both factors are lower triangular.
+        if block==numel(cache)+1
+            U=R*U;
+            W=testWeights;
+        end
+        F=kernel(C,X(q,:),binary);
+    end
+    h=sum((U\F).^2,1);
+    if nargout>2, leverages(q)=h(:); end
+    labels=full(Y(:,q));
+    z=bsxfun(@rdivide,W'*F-bsxfun(@times,h,labels),max(eps,1-h));
     % histc groups all candidates in one pass. The final bin is +Inf.
     bins=[grid Inf];
-    positive=logical(full(Y(:,q)'));
+    positive=logical(labels);
     if any(positive(:))
         pos=histc(z(positive),bins); %#ok<HISTC>
     else
@@ -74,16 +96,20 @@ cut=grid(best);
 S=zeros(size(Y,1),size(T,1));
 for first=1:step:size(T,1)
     q=first:min(first+step-1,size(T,1));
-    S(:,q)=(kernel(T(q,:),C,binary)/R*W)';
+    S(:,q)=testWeights'*kernel(C,T(q,:),binary);
 end
-S(~any(Y,2),:)=0; S(all(Y,2),:)=1;
+active=any(Y,2);
+S(~active,:)=0; S(all(Y,2),:)=1;
 H=double(S>=cut);
 nonempty=all(any(Y,1));
 if nonempty
     q=find(~any(H,1));
     if ~isempty(q)
-        [~,j]=max(S(:,q),[],1);
-        H(sub2ind(size(H),j,reshape(q,1,[])))=1;
+        % A zero score for an unseen label must not beat negative scores
+        % of observed labels when a query lies outside the training range.
+        labels=find(active);
+        [~,j]=max(S(labels,q),[],1);
+        H(sub2ind(size(H),reshape(labels(j),1,[]),reshape(q,1,[])))=1;
     end
 end
 if nargout>2
@@ -101,12 +127,16 @@ else
 end
 end
 
-function K=kernel(A,B,binary)
-s=full(A*B');
+function K=kernel(C,B,binary)
+if binary, B=unit_rows(B); end
+s=full(C*B');
 if binary
     K=1+.8*s+.2*s.^2;
 else
-    D=max(0,bsxfun(@plus,sum(A.^2,2),sum(B.^2,2)')-2*s);
-    K=1+.5*exp(-D)+.35*exp(-D/4)+.15*s;
+    D=max(0,bsxfun(@plus,sum(C.^2,2),sum(B.^2,2)')-2*s);
+    % exp(-D) is the fourth power of the broader radial kernel.
+    e=exp(-.25*D); clear D
+    sq=e.*e;
+    K=1+.5*(sq.*sq)+.35*e+.15*s;
 end
 end
