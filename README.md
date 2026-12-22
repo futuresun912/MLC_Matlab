@@ -1,6 +1,6 @@
 # Multi-label classification in MATLAB
 
-Compare fourteen multi-label classifiers on identical splits, inspect individual predictions and reproduce the included benchmarks. The benchmark and tests run in MATLAB or GNU Octave without extra toolboxes. The separate legacy SVM wrappers require compatible LIBSVM MATLAB bindings and are outside this benchmark.
+Compare fifteen multi-label classifiers on identical splits, inspect individual predictions and reproduce the included benchmarks. The benchmark and tests run in MATLAB or GNU Octave without extra toolboxes. The separate legacy SVM wrappers require compatible LIBSVM MATLAB bindings and are outside this benchmark.
 
 ## Quick start
 
@@ -24,6 +24,7 @@ The default experiment uses the first five methods below, five folds, seed 1, fi
 | `BR` | Independent ridge regressions with a shared factorization |
 | `KernelBR` | Nonlinear binary relevance with a threshold calibrated on training responses |
 | `ShrinkCLMLC` | Shrink local ridge scores toward one global model |
+| `SetCLMLC` | Jointly model individual labels and frequent label sets in the local classifier |
 | `PACC`, `PACCLDF` | Polytree chains, with optional label-dependent features in PACCLDF |
 | `MLSF` | Meta-label-specific features and masked chains |
 | `CLMLC_V13` | Enhanced version from the standalone CLMLC repository |
@@ -32,6 +33,58 @@ The default experiment uses the first five methods below, five folds, seed 1, fi
 Rows of `mu` and `se` give seconds, exact match, Hamming score, macro F1 and micro F1. Columns follow `info.methods`. The raw array `folds` has dimensions 5 × folds × methods. The standard error is the sample standard deviation across folds divided by the square root of the fold count. It is undefined for one fixed test split.
 
 The [Perform script](Perform.m) saves fresh results under `runs/`. The original `results/` files are historical snapshots. [showResults.m](showResults.m) compares cluster counts on common splits.
+
+## Train once for repeated KernelBR predictions
+
+~~~matlab
+addpath('method/ProTrans')
+d = load('data/scene.mat');
+model = KernelBR_fit(d.data(1:1800,:),d.target(:,1:1800));
+[H,S] = KernelBR_predict(model,d.data(1801:2000,:),64);
+Hnext = KernelBR_predict(model,d.data(2001:end,:));
+~~~
+
+The optional batch size limits query rows per block. A single output skips storage of the full score matrix. For wide continuous inputs, preprocessing uses feature tiles. The model retains landmark features, so treat a saved model as potentially sensitive training data. The existing one-shot `KernelBR(X,Y,T)` call is unchanged.
+
+All 28,706,875 test decisions on 81 splits agreed with [the previous version](https://github.com/futuresun912/MLC_Matlab/tree/8e6f5e79150005e54ff172f76a99c843a4d5e1b0). For repeated queries, the [timing log](tests/reuse.csv) compares four disjoint batches on the first split of each of the seven smaller benchmarks below. Calling the current wrapper four times took 46.29 s in total. One fit and four predictions took 12.01 s. A second run with [benchmark_reuse](tests/benchmark_reuse.m) alternating execution order measured 11.15 s and 3.28 s. Timings vary on a shared machine. These savings require fixed training data.
+
+## Local prediction of recurring label sets
+
+~~~matlab
+o = struct('seed',73,'maxRows',Inf,'methods',{{'ShrinkCLMLC','SetCLMLC'}});
+[mu,se,folds,info] = mlc_benchmark('scene',o);
+~~~
+
+`SetCLMLC` is an optional toolbox extension. It uses up to 192 radial landmarks for continuous designs that fit its size limit. On suitable label spaces (at most 128 labels), it adds indicators for up to 64 sets observed at least three times. It fits the projection and ridge regressions jointly for all targets. A training-only holdout accepts set corrections if they improve exact match and the sum of exact match, Hamming score and Micro-F1, with at most 0.01 loss in validation Micro-F1. The model is then refitted. This restriction only applies to the inner validation rows. For `ShrinkCLMLC(X,Y,T,K,'sets')`, returned scores are label-wise regression scores before set corrections.
+
+Each row averages folds within a dataset, then gives each of 17 datasets equal weight. Each seed uses 81 splits, including the same predefined Image test set. The two local variants share a seed within each fold. GNU Octave 9.4.0 ran with one BLAS thread per worker. The original CLMLC and the six paper presets are unchanged.
+
+| Seed | Method | Exact match | Hamming score | Macro-F1 | Micro-F1 |
+|---:|---|---:|---:|---:|---:|
+| 17 | ShrinkCLMLC | 0.24946 | 0.90332 | 0.34540 | 0.57353 |
+| 17 | SetCLMLC | 0.26681 | 0.90831 | 0.35743 | 0.58293 |
+| 73 | ShrinkCLMLC | 0.24424 | 0.90202 | 0.33914 | 0.57114 |
+| 73 | SetCLMLC | 0.26374 | 0.90822 | 0.35651 | 0.58340 |
+
+On each seed, exact match improved on ten datasets, tied on six and fell on Medical (by 0.00510 and 0.01225). Macro-F1 fell on three datasets and Micro-F1 on four per seed. The [paired seed 73 run](tests/paired_results.csv) took 180.04 s for ShrinkCLMLC and 182.82 s for SetCLMLC. [Seed 17 results](tests/model_results.csv) include KernelBR and SetCLMLC. The ShrinkCLMLC reference is in [extended_results.csv](tests/extended_results.csv). The seed 17 timings come from separate runs under different loads.
+
+## Use the same selected features for several classifiers
+
+With [ML-FSDR](https://github.com/futuresun912/ML-FSDR) checked out next to this repository, run from the MLC_Matlab root.
+
+~~~matlab
+addpath('../ML-FSDR')
+o = struct('seed',17,'methods',{{'BR','CC','KernelBR'}},'featureCount',50);
+o.foldId = dlmread('../ML-FSDR/tests/enron_folds.csv',',');
+o.selector = @(X,Y) FSDR_select(X,Y,'reader_stable');
+[mu,se,folds,info] = mlc_benchmark('enron',o);
+addpath('tests')
+[results,pred,columns,selectionSeconds] = benchmark_selection();
+~~~
+
+A custom `foldId` must cover every input row with consecutive IDs starting at one. It disables sampling and cannot replace a predefined test set. The selector must return a permutation of the original columns. It receives only outer training rows. All classifiers share the selected prefix within a fold, including during their internal calibration. For a completely nested selector and calibration experiment, use ML-FSDR's calibrated `FSDR_fit`. Method timings exclude selection and slicing. Add `info.selectionSeconds` once per fold. Inspect `info.columns` and `info.seeds` for reproducibility.
+
+In [45 Enron comparisons](tests/selection_results.csv), BR agreed on all 270,618 decisions with ML-FSDR's 50-column models. For stable READER with 50 features, KernelBR obtained 0.12278 exact match and 0.59610 Micro-F1. The example checks both data copies and the row order before evaluation. Other tests and methods work without the companion repository.
 
 ## Bundled paper implementations
 
@@ -50,7 +103,7 @@ disp(model.native.sparsity)
 
 [mlc_paper](mlc_paper.m) takes N-by-D features and **L-by-N binary labels**. It transposes the two polytree interfaces internally. Supplying a fifth argument replaces the native preset, for example `mlc_paper('PACC',X,Y,T,struct('mode','enhanced'))`. Use the repository root on the path. Avoid recursively adding separate copies of the paper repositories.
 
-### New results
+### Paper presets and earlier baselines
 
 All six presets used the same seven datasets as the original-code comparison below. CAL500, Emotions, Enron, Flags, Scene and Yeast used five folds each. Image kept its predefined 400/200 split. Each metric is averaged within each dataset, then across datasets. All methods used the same held-out rows and no sampling cap.
 
@@ -78,7 +131,7 @@ On all 17 datasets the following three methods used the same 81 test splits.
 
 `KernelBR` reuses up to 64 MiB of whitened training features, combines triangular solves for remaining blocks and folds whitening into the test weights. When enforcing a nonempty decision only observed labels can win. On these 81 splits, all 28,706,875 label decisions matched [the preceding release](https://github.com/futuresun912/MLC_Matlab/tree/5bcbd9c2d51135eb72ed73f8e69b868f30b0d3c4).
 
-[Current fold results](tests/extended_results.csv) contain 348 measurements from GNU Octave 9.4.0 with one OpenBLAS thread per worker. Timings include training and prediction on a shared host. In a separate paired comparison of KernelBR on fold 1 of every dataset (alternating execution order, diagnostics enabled), total times were 31.75 s before and 23.35 s after the change. These common-split experiments do not reproduce the papers' full dataset protocols. Recreate the two panels as follows.
+[Earlier fold results](tests/extended_results.csv) contain 348 measurements from GNU Octave 9.4.0 with one OpenBLAS thread per worker. Timings include training and prediction on a shared host. In a separate paired comparison of KernelBR on fold 1 of every dataset (alternating execution order, diagnostics enabled), total times were 31.75 s before and 23.35 s after the change. These common-split experiments do not reproduce the papers' full dataset protocols. Recreate the two panels as follows.
 
 ~~~matlab
 addpath('tests')

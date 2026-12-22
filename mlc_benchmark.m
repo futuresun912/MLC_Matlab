@@ -7,6 +7,10 @@ function [meanResults,stdResults,Results,info] = mlc_benchmark(dataset,opts)
 %   data/target or train_data/train_target/test_data/test_target.
 %   opts.maxRows defaults to 6000 as in Perform. Inf uses every example.
 %   opts.storePredictions adds an L-by-N logical matrix per method to info.
+%   opts.foldId supplies a full 1-based split vector, overriding sampling.
+%   opts.selector(Xtrain,Ytrain) returns a permutation of original columns.
+%   Set opts.featureCount to keep one prefix shared by all methods per fold.
+%   info.selectionSeconds times selection and slicing separately.
 if nargin<1, dataset='scene'; end
 if nargin<2, opts=struct(); end
 o=options(opts);
@@ -21,6 +25,10 @@ Results=zeros(5,K,M);
 info=struct('methods',{o.methods},'metrics',{{'Seconds','ExactMatch','HammingScore','MacroF1','MicroF1'}},...
     'fold',fold,'rows',rows,'heldout',heldout,'options',o,'seeds',zeros(K,M));
 info.options=rmfield(o,'id');
+info.columns=cell(1,K); info.selectionSeconds=zeros(1,K);
+if ~isempty(o.selector) && o.featureCount>size(X,2)
+    error('MLC:Budget','featureCount exceeds the input width.');
+end
 if o.storePredictions
     info.predictions=cell(1,M);
     for j=1:M, info.predictions{j}=false(size(Y)); end
@@ -28,6 +36,22 @@ end
 for k=1:K
     test=(fold==k); train=~test;
     A=X(train,:); B=Y(:,train); T=X(test,:); Z=Y(:,test);
+    if ~isempty(o.selector)
+        % The callback sees only outer training rows. No classification
+        % method can change the ranking or the seed used for another fold.
+        rng(mod(o.seed+1009*k,2^32),'twister');
+        timer=tic;
+        order=o.selector(A,B);
+        validateattributes(order,{'numeric'},{'real','integer','vector','numel',size(A,2)});
+        order=full(double(order(:)));
+        if ~isequal(sort(order),(1:size(A,2))')
+            error('MLC:Ranking','Expected a permutation of the original feature indices.');
+        end
+        cols=order(1:o.featureCount);
+        A=A(:,cols); T=T(:,cols);
+        info.selectionSeconds(k)=toc(timer);
+        info.columns{k}=cols;
+    end
     if o.verbose, fprintf('Fold %d/%d  train %d  test %d\n',k,K,size(A,1),size(T,1)); end
     for j=1:M
         % Independent streams keep scores invariant to method ordering.
@@ -43,6 +67,7 @@ for k=1:K
             case 'BR',       P=BRridge(A,B,T);
             case 'KernelBR', P=KernelBR(A,B,T);
             case 'ShrinkCLMLC', P=ShrinkCLMLC(A,B,T,o.clusters);
+            case 'SetCLMLC', P=ShrinkCLMLC(A,B,T,o.clusters,'sets');
             otherwise
                 P=mlc_paper(o.methods{j},A,B,T);
         end
@@ -67,9 +92,9 @@ end
 function o=options(user)
 if ~isstruct(user)||~isscalar(user), error('MLC:Options','Options must be a scalar struct.'); end
 names={'CC','CBMLC','CC_DR','CPLST','CLMLC','BR','KernelBR','ShrinkCLMLC',...
-       'PACC','PACCLDF','MLSF','CLMLC_V13','oCC','EoCC'};
+       'PACC','PACCLDF','MLSF','CLMLC_V13','oCC','EoCC','SetCLMLC'};
 o=struct('folds',5,'seed',1,'clusters',5,'ratio',.8,'maxRows',6000, ...
-    'verbose',true,'storePredictions',false,'methods',{names(1:5)});
+    'foldId',[],'selector',[],'featureCount',[],'verbose',true,'storePredictions',false,'methods',{names(1:5)});
 for key=fieldnames(user)'
     f=key{1};
     if ~isfield(o,f), error('MLC:Options','Unknown option %s.',f); end
@@ -84,6 +109,24 @@ validateattributes(o.ratio,{'numeric'},{'real','scalar','positive','<=',1});
 validateattributes(o.maxRows,{'numeric'},{'real','scalar','positive'});
 o.ratio=double(o.ratio); o.maxRows=double(o.maxRows);
 if o.maxRows~=floor(o.maxRows), error('MLC:Options','Expected integral maxRows or Inf.'); end
+if ~isempty(o.foldId)
+    validateattributes(o.foldId,{'numeric'},{'vector','positive','integer','real','finite'});
+    o.foldId=reshape(full(double(o.foldId)),1,[]);
+    ids=unique(o.foldId);
+    if numel(ids)<2 || ~isequal(ids(:)',1:numel(ids)) || ...
+            (isfield(user,'folds') && o.folds~=numel(ids))
+        error('MLC:Folds','foldId must contain 1 through K and agree with any supplied fold count.');
+    end
+    o.folds=numel(ids);
+    o.maxRows=Inf;
+end
+if ~isempty(o.selector) || ~isempty(o.featureCount)
+    if ~isa(o.selector,'function_handle')
+        error('MLC:Selector','Supply a ranking function and a positive featureCount.');
+    end
+    validateattributes(o.featureCount,{'numeric'},{'scalar','real','positive','integer','finite'});
+    o.featureCount=double(o.featureCount);
+end
 for key={'verbose','storePredictions'}
     validateattributes(o.(key{1}),{'numeric','logical'},{'binary','scalar'});
 end
@@ -94,6 +137,8 @@ end
 o.methods=o.methods(:)';
 [ok,id]=ismember(o.methods,names);
 if ~all(ok)||numel(unique(id))~=numel(id),error('MLC:Options','Unknown or repeated method.');end
+% Pair both local models on the same inner split and cluster starts.
+id(strcmp(o.methods,'SetCLMLC'))=8;
 o.id=id;
 end
 
@@ -109,6 +154,7 @@ else
 end
 heldout=all(isfield(d,{'train_data','train_target','test_data','test_target'}));
 if heldout
+    if ~isempty(o.foldId), error('MLC:Folds','Cannot replace a predefined train/test split.'); end
     [A,B]=validate_split(d.train_data,d.train_target);
     [T,Z]=validate_split(d.test_data,d.test_target);
     if size(A,2)~=size(T,2) || size(B,1)~=size(Z,1)
@@ -119,6 +165,11 @@ if heldout
 elseif all(isfield(d,{'data','target'}))
     [X,Y]=validate_split(d.data,d.target);
     n=size(X,1); rows=1:n;
+    if ~isempty(o.foldId)
+        if numel(o.foldId)~=n, error('MLC:Folds','Expected one fold ID per input row.'); end
+        fold=o.foldId;
+        return
+    end
     if n>o.maxRows
         rows=randperm(n,o.maxRows); X=X(rows,:); Y=Y(:,rows); n=o.maxRows;
     end
