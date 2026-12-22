@@ -1,59 +1,32 @@
-function  Pre_Labels = LPridge(train_data,train_target,test_data)
-%LPRIDG Label Powerset with Ridge Regression
-%  incomplete
-
-k = 4;
-C = litekmeans(train_target,k);
-Pre_Labels = zeros(size(train_target,1),size(test_data,1));
-
-for i = 1:k
-
-    subset_target = train_target((C==i),:);
-    
-    [num_label,num_data] = size(subset_target);
-    num_test = size(test_data,1);
-    
-    N = num_data;
-    L = num_label;
-    n = num_test;
-    target = subset_target';
-    
-    % Encode train_target
-    encode_index = bi2de(target) + 1;
-    encode_target = zeros(N,2^L);
-    encode_index2 = sub2ind(size(encode_target),1:N,encode_index');
-    encode_target(encode_index2) = 1;
-    
-    % Prediction
-    [pre_temp,~] = BRridge(train_data,encode_target',test_data);
-    
-    % Decode pre_temp
-    encode_target = pre_temp';
-    decode_target = zeros(n,L);
-    [row,column] = find(encode_target==1);
-    decode_target(row,:) = de2bi(column-1);
-    
-    % Output
-    Pre_Labels((C==i),:) = decode_target';
+function Pre_Labels = LPridge(train_data,train_target,test_data)
+%LPRIDGE Label powerset ridge regression within up to four label groups.
+%   Fit one indicator per observed training pattern and choose the highest
+%   scoring pattern. No integer bit encoding or 2^L table is required.
+validateattributes(train_target,{'numeric','logical'},{'real','2d','binary'});
+L = size(train_target,1);
+n = size(test_data,1);
+N = size(train_data,1);
+if N == 0 || size(train_target,2) ~= N || size(train_data,2) ~= size(test_data,2)
+    error('MLC:Size','Incompatible training, label or test matrix sizes.');
 end
-
-% %1. Encoding label space (train_target)
-% % Map its dimension from num_label into 2^num_label
-% encode_target = zeros(2^num_label,num_data);
-% encode_index = bi2de(train_target') + 1;
-% encode_index = sub2ind(size(encode_target),encode_index,(1:num_data)');
-% encode_target(encode_index) = 1;
-% 
-% %2. Apply BR in the dimensional label space
-% [pre_temp,~] = BRridge(train_data,encode_target,test_data);
-% 
-% %3. Decoding the label space
-% decode_pre = zero(num_label,num_test);
-% [row,column] = find(pre_temp);
-% decode_pre(:,column) = de2bi(row-1);
-% 
-% %4. Output
-% Pre_Labels = decode_pre;
-
+Pre_Labels = zeros(L,n);
+if L == 0 || n == 0, return; end
+Y = double(train_target);
+groups = litekmeans(Y,min(L,4));
+for c = unique(groups(:))'
+    J = find(groups == c);
+    [patterns,~,id] = unique(full(Y(J,:)'),'rows');
+    % Sparse one-hot encoding uses N nonzeros even for N unique patterns.
+    K = size(patterns,1);
+    indicator = sparse((1:N)',id,ones(N,1),N,K);
+    W = ridgereg(indicator,train_data,0.1);
+    % Bound the test-score workspace when many patterns were observed.
+    width = max(1,floor(1e6/K));
+    for i = 1:width:n
+        test = i:min(i+width-1,n);
+        scores = bsxfun(@plus,double(test_data(test,:))*W(2:end,:),W(1,:));
+        [~,best] = max(scores,[],2);
+        Pre_Labels(J,test) = patterns(best,:)';
+    end
 end
-
+end
